@@ -486,6 +486,7 @@ public class OrderItem
 SKU: DAIRY-CHEESE-ROMY-500G
      ────── ────── ──── ────
        │      │     │    │
+       
    Category Brand  Name Size
 ```
 
