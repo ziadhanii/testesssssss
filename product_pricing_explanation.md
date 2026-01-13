@@ -476,4 +476,444 @@ public class OrderItem
 
 ---
 
+## 🔖 Auto-Generate SKU & Barcode
+
+### ما هو SKU؟
+
+**SKU = Stock Keeping Unit** - كود داخلي فريد لكل منتج تستخدمه أنت.
+
+```
+SKU: DAIRY-CHEESE-ROMY-500G
+     ────── ────── ──── ────
+       │      │     │    │
+   Category Brand  Name Size
+```
+
+### ما هو Barcode؟
+
+**Barcode** - كود عالمي للمنتجات (EAN-13 أو UPC).
+
+```
+Barcode: 6221234567890
+         ─── ───────── ─
+          │      │      │
+      Country Company Check
+```
+
+---
+
+## 🎯 طرق توليد SKU تلقائياً
+
+### الطريقة 1: Pattern-Based (الأكثر شيوعاً)
+
+```csharp
+public class SkuGenerator
+{
+    public string GenerateSku(Product product, Category category, Brand? brand)
+    {
+        // Format: CAT-BRAND-NAME-SIZE
+        // Example: DAIRY-JUHAYNA-MILK-1L
+        
+        var categoryCode = GetCategoryCode(category.Name);      // DAIRY
+        var brandCode = brand != null ? GetBrandCode(brand.Name) : "GEN";  // JUHAYNA
+        var nameCode = GetNameCode(product.Name);               // MILK
+        var sizeCode = GetSizeCode(product.BaseQuantity, product.Unit);  // 1L
+        
+        return $"{categoryCode}-{brandCode}-{nameCode}-{sizeCode}".ToUpper();
+    }
+    
+    private string GetCategoryCode(string name)
+    {
+        // أول 5 حروف أو اختصار محدد
+        var codes = new Dictionary<string, string>
+        {
+            ["Dairy & Eggs"] = "DAIRY",
+            ["Beverages"] = "BEV",
+            ["Groceries"] = "GROC",
+            ["Frozen Foods"] = "FRZN",
+            ["Snacks"] = "SNACK",
+            ["Personal Care"] = "CARE",
+            ["Household"] = "HOME"
+        };
+        
+        return codes.GetValueOrDefault(name, name[..Math.Min(5, name.Length)]);
+    }
+    
+    private string GetBrandCode(string name)
+    {
+        // أول 3-6 حروف
+        return name.Replace(" ", "")[..Math.Min(6, name.Length)];
+    }
+    
+    private string GetNameCode(string name)
+    {
+        // إزالة الكلمات الشائعة والمسافات
+        var words = name.Split(' ')
+            .Where(w => w.Length > 2)
+            .Take(2);
+        return string.Join("", words)[..Math.Min(8, string.Join("", words).Length)];
+    }
+    
+    private string GetSizeCode(decimal? quantity, Unit unit)
+    {
+        if (quantity == null) return "WGT";  // للمنتجات بالوزن
+        
+        return unit.Symbol switch
+        {
+            "g" when quantity >= 1000 => $"{quantity / 1000}KG",
+            "g" => $"{quantity}G",
+            "ml" when quantity >= 1000 => $"{quantity / 1000}L",
+            "ml" => $"{quantity}ML",
+            "kg" => $"{quantity}KG",
+            "L" => $"{quantity}L",
+            "pcs" => $"{quantity}PC",
+            _ => quantity.ToString()
+        };
+    }
+}
+```
+
+**أمثلة:**
+
+| المنتج | Category | Brand | الـ SKU |
+|--------|----------|-------|---------|
+| لبن جهينة 1 لتر | Dairy | Juhayna | `DAIRY-JUHAY-MILK-1L` |
+| جبنة رومي 500 جم | Dairy | President | `DAIRY-PRESID-ROMY-500G` |
+| مياه نستله 1.5 لتر | Beverages | Nestle | `BEV-NESTLE-WATER-1.5L` |
+| لحمة بلدي (بالوزن) | Meat | - | `MEAT-GEN-LOCALBEEF-WGT` |
+
+---
+
+### الطريقة 2: Sequential with Prefix
+
+```csharp
+public class SequentialSkuGenerator
+{
+    private readonly AppDbContext _context;
+    
+    public async Task<string> GenerateSkuAsync(int categoryId)
+    {
+        // Format: CAT001-00001
+        // Example: DAI-00542
+        
+        var categoryCode = await GetCategoryCodeAsync(categoryId);
+        var lastSku = await _context.Products
+            .Where(p => p.SKU.StartsWith(categoryCode))
+            .OrderByDescending(p => p.SKU)
+            .Select(p => p.SKU)
+            .FirstOrDefaultAsync();
+        
+        int nextNumber = 1;
+        if (lastSku != null)
+        {
+            var numberPart = lastSku.Split('-').Last();
+            nextNumber = int.Parse(numberPart) + 1;
+        }
+        
+        return $"{categoryCode}-{nextNumber:D5}";
+    }
+    
+    private async Task<string> GetCategoryCodeAsync(int categoryId)
+    {
+        var category = await _context.Categories.FindAsync(categoryId);
+        return category?.Name[..3].ToUpper() ?? "GEN";
+    }
+}
+
+// الاستخدام:
+// DAI-00001 (أول منتج ألبان)
+// DAI-00002 (تاني منتج ألبان)
+// BEV-00001 (أول منتج مشروبات)
+```
+
+---
+
+### الطريقة 3: Timestamp-Based
+
+```csharp
+public class TimestampSkuGenerator
+{
+    public string GenerateSku(string categoryCode)
+    {
+        // Format: CAT-YYMMDD-HHMMSS
+        // Example: DAI-260113-143052
+        
+        var timestamp = DateTime.Now.ToString("yyMMdd-HHmmss");
+        return $"{categoryCode}-{timestamp}";
+    }
+}
+```
+
+---
+
+## 📊 توليد Barcode تلقائياً
+
+### نوع 1: EAN-13 (الأكثر استخداماً)
+
+```
+┌─────────────────────────────────────────┐
+│           EAN-13 Structure               │
+├─────────────────────────────────────────┤
+│  6  2  2  1  2  3  4  5  6  7  8  9  0  │
+│  ─────  ─────────────────────────  ─    │
+│    │           │                   │    │
+│ Country    Product Code      Check Digit│
+│  (622=     (assigned by        (calculated)
+│   Egypt)    your company)              │
+└─────────────────────────────────────────┘
+```
+
+### الكود
+
+```csharp
+public class BarcodeGenerator
+{
+    private readonly string _countryCode = "622";  // Egypt
+    private readonly string _companyCode = "1234"; // Your company code (4-7 digits)
+    
+    public string GenerateEAN13(int productSequence)
+    {
+        // Format: CCCMMMMPPPPPC
+        // C = Country (3), M = Manufacturer (4), P = Product (5), C = Check (1)
+        
+        var productCode = productSequence.ToString("D5");
+        var partialBarcode = $"{_countryCode}{_companyCode}{productCode}";
+        
+        var checkDigit = CalculateCheckDigit(partialBarcode);
+        
+        return partialBarcode + checkDigit;
+    }
+    
+    private int CalculateCheckDigit(string barcode)
+    {
+        // EAN-13 Check Digit Algorithm
+        int sum = 0;
+        for (int i = 0; i < 12; i++)
+        {
+            int digit = int.Parse(barcode[i].ToString());
+            sum += (i % 2 == 0) ? digit : digit * 3;
+        }
+        
+        int checkDigit = (10 - (sum % 10)) % 10;
+        return checkDigit;
+    }
+}
+
+// الاستخدام:
+var generator = new BarcodeGenerator();
+var barcode = generator.GenerateEAN13(1);     // 6221234000015
+var barcode2 = generator.GenerateEAN13(542);  // 6221234005427
+```
+
+---
+
+### نوع 2: Internal Barcode (للمنتجات بالوزن)
+
+```csharp
+public class WeightBarcodeGenerator
+{
+    // Format: 2PPPPPWWWWWC
+    // 2 = Internal prefix
+    // P = Product code (5 digits)
+    // W = Weight in grams (5 digits)
+    // C = Check digit
+    
+    public string GenerateWeightBarcode(int productCode, decimal weightKg)
+    {
+        var prefix = "2";
+        var product = productCode.ToString("D5");
+        var weight = ((int)(weightKg * 1000)).ToString("D5");  // Convert to grams
+        
+        var partialBarcode = $"{prefix}{product}{weight}";
+        var checkDigit = CalculateCheckDigit(partialBarcode);
+        
+        return partialBarcode + checkDigit;
+    }
+    
+    // مثال: منتج رقم 123، وزن 0.487 كجم
+    // Barcode: 200123004870
+    //          2 00123 00487 0
+    //          │   │     │   │
+    //       Internal Product Weight Check
+}
+```
+
+---
+
+## 🛠️ Service كامل للـ SKU & Barcode
+
+```csharp
+public interface IProductCodeService
+{
+    Task<string> GenerateSkuAsync(Product product);
+    Task<string> GenerateBarcodeAsync(int productSequence);
+    string GenerateWeightBarcode(int productCode, decimal weightKg);
+    Task<bool> IsSkuUniqueAsync(string sku);
+    Task<bool> IsBarcodeUniqueAsync(string barcode);
+}
+
+public class ProductCodeService : IProductCodeService
+{
+    private readonly AppDbContext _context;
+    private readonly string _countryCode = "622";
+    private readonly string _companyCode = "1234";
+    
+    public ProductCodeService(AppDbContext context)
+    {
+        _context = context;
+    }
+    
+    public async Task<string> GenerateSkuAsync(Product product)
+    {
+        var category = await _context.Categories.FindAsync(product.CategoryId);
+        var brand = product.BrandId.HasValue 
+            ? await _context.Brands.FindAsync(product.BrandId) 
+            : null;
+        
+        string baseSku;
+        int attempt = 0;
+        
+        do
+        {
+            baseSku = BuildSku(product, category!, brand, attempt);
+            attempt++;
+        } 
+        while (await _context.Products.AnyAsync(p => p.SKU == baseSku));
+        
+        return baseSku;
+    }
+    
+    private string BuildSku(Product product, Category category, Brand? brand, int attempt)
+    {
+        var catCode = category.Name[..Math.Min(3, category.Name.Length)].ToUpper();
+        var brandCode = brand?.Name[..Math.Min(4, brand.Name.Length)].ToUpper() ?? "GEN";
+        var nameCode = new string(product.Name
+            .Where(c => char.IsLetter(c))
+            .Take(6)
+            .ToArray()).ToUpper();
+        
+        var suffix = attempt > 0 ? $"-{attempt}" : "";
+        
+        return $"{catCode}-{brandCode}-{nameCode}{suffix}";
+    }
+    
+    public async Task<string> GenerateBarcodeAsync(int productSequence)
+    {
+        string barcode;
+        do
+        {
+            var productCode = productSequence.ToString("D5");
+            var partialBarcode = $"{_countryCode}{_companyCode}{productCode}";
+            var checkDigit = CalculateEAN13CheckDigit(partialBarcode);
+            barcode = partialBarcode + checkDigit;
+            productSequence++;
+        }
+        while (await _context.Products.AnyAsync(p => p.Barcode == barcode));
+        
+        return barcode;
+    }
+    
+    public string GenerateWeightBarcode(int productCode, decimal weightKg)
+    {
+        var prefix = "2";
+        var product = productCode.ToString("D5");
+        var weight = ((int)(weightKg * 1000)).ToString("D5");
+        var partial = $"{prefix}{product}{weight}";
+        var check = CalculateEAN13CheckDigit(partial);
+        return partial + check;
+    }
+    
+    public async Task<bool> IsSkuUniqueAsync(string sku)
+        => !await _context.Products.AnyAsync(p => p.SKU == sku);
+    
+    public async Task<bool> IsBarcodeUniqueAsync(string barcode)
+        => !await _context.Products.AnyAsync(p => p.Barcode == barcode);
+    
+    private int CalculateEAN13CheckDigit(string barcode)
+    {
+        int sum = 0;
+        for (int i = 0; i < 12; i++)
+        {
+            int digit = int.Parse(barcode[i].ToString());
+            sum += (i % 2 == 0) ? digit : digit * 3;
+        }
+        return (10 - (sum % 10)) % 10;
+    }
+}
+```
+
+---
+
+## 🎯 استخدام في Product Service
+
+```csharp
+public class ProductService
+{
+    private readonly AppDbContext _context;
+    private readonly IProductCodeService _codeService;
+    
+    public async Task<Product> CreateProductAsync(CreateProductDto dto)
+    {
+        var product = new Product
+        {
+            Name = dto.Name,
+            CategoryId = dto.CategoryId,
+            BrandId = dto.BrandId,
+            Price = dto.Price,
+            // ... other properties
+        };
+        
+        // Auto-generate SKU if not provided
+        if (string.IsNullOrEmpty(dto.SKU))
+        {
+            product.SKU = await _codeService.GenerateSkuAsync(product);
+        }
+        else
+        {
+            product.SKU = dto.SKU;
+        }
+        
+        // Auto-generate Barcode if not provided
+        if (string.IsNullOrEmpty(dto.Barcode))
+        {
+            var sequence = await _context.Products.CountAsync() + 1;
+            product.Barcode = await _codeService.GenerateBarcodeAsync(sequence);
+        }
+        else
+        {
+            product.Barcode = dto.Barcode;
+        }
+        
+        // Generate Slug
+        product.Slug = GenerateSlug(product.Name);
+        
+        _context.Products.Add(product);
+        await _context.SaveChangesAsync();
+        
+        return product;
+    }
+    
+    private string GenerateSlug(string name)
+    {
+        return name
+            .ToLower()
+            .Replace(" ", "-")
+            .Replace("--", "-");
+    }
+}
+```
+
+---
+
+## 📊 ملخص
+
+| الكود | الطريقة | المثال |
+|-------|---------|--------|
+| **SKU** | Category + Brand + Name + Size | `DAIRY-JUHAY-MILK-1L` |
+| **Barcode** | Country + Company + Product + Check | `6221234000015` |
+| **Weight Barcode** | 2 + Product + Weight + Check | `200123004870` |
+| **Slug** | Name to URL | `fresh-milk-1-liter` |
+
+---
+
 *تم الإنشاء: يناير 2026*
